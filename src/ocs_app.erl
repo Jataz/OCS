@@ -547,12 +547,28 @@ install7(Nodes, Acc) ->
 			case add_example_offers() of
 				ok ->
 					error_logger:info_msg("Added example offers to product catalog.~n"),
-					install8(Nodes, [offer | Acc]);
+					install7a(Nodes, [offer | Acc]);
 				{error, Reason} ->
 					{error, Reason}
 			end;
 		{error, already_exists} ->
-			install8(Nodes, [offer | Acc]);
+			install7a(Nodes, [offer | Acc]);
+		{error, Reason} ->
+			{error, Reason}
+	end.
+%% @hidden
+install7a(Nodes, Acc) ->
+	case create_table(usage, Nodes) of
+		ok ->
+			install7b(Nodes, [usage | Acc]);
+		{error, Reason} ->
+			{error, Reason}
+	end.
+%% @hidden
+install7b(Nodes, Acc) ->
+	case create_table(usage_spec, Nodes) of
+		ok ->
+			install8(Nodes, [usage_spec | Acc]);
 		{error, Reason} ->
 			{error, Reason}
 	end.
@@ -1286,6 +1302,16 @@ create_table(offer, Nodes) when is_list(Nodes) ->
 			{user_properties, [{ocs, true}]},
 			{attributes, record_info(fields, offer)}],
 	create_table1(offer, mnesia:create_table(offer, Options));
+create_table(usage, Nodes) when is_list(Nodes) ->
+	Options = [{disc_copies, Nodes},
+			{user_properties, [{ocs, true}]},
+			{attributes, record_info(fields, usage)}],
+	create_table1(usage, mnesia:create_table(usage, Options));
+create_table(usage_spec, Nodes) when is_list(Nodes) ->
+	Options = [{disc_copies, Nodes},
+			{user_properties, [{ocs, true}]},
+			{attributes, record_info(fields, usage_spec)}],
+	create_table1(usage_spec, mnesia:create_table(usage_spec, Options));
 create_table(bucket, Nodes) when is_list(Nodes) ->
 	Options = [{disc_copies, Nodes},
 			{user_properties, [{ocs, true}]},

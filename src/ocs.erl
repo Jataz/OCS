@@ -37,6 +37,10 @@
 		query_users/3, update_user/3]).
 -export([add_offer/1, find_offer/1, get_offers/0, delete_offer/1,
 		query_offer/7]).
+-export([add_usage/1, find_usage/1, get_usages/0, remove_usage/1,
+		update_usage/1, query_usage/5]).
+-export([add_usagespec/1, find_usagespec/1, get_usagespecs/0,
+		remove_usagespec/1, update_usagespec/1, query_usagespec/5]).
 -export([add_resource/1, update_resource/1, get_resources/0,
 		get_resource/1, delete_resource/1, query_resource/5]).
 -export([clean_services/1, clean_buckets/0, clean_buckets/1,
@@ -3887,4 +3891,261 @@ reservation_key(4) ->
 	service_id;
 reservation_key(5) ->
 	charging_key.
+
+%%---------------------------------------------------------------------------
+%% Usage CRUD (TMF635 Usage Management)
+%%---------------------------------------------------------------------------
+
+-spec add_usage(Usage) -> Result
+	when
+		Usage :: #usage{},
+		Result :: {ok, Usage :: #usage{}} | {error, Reason :: term()}.
+%% @doc Create a new Usage entry.
+add_usage(#usage{id = Id} = Usage) when is_list(Id) ->
+	Ftrans = fun() ->
+			case mnesia:read(usage, Id, read) of
+				[] ->
+					mnesia:write(usage, Usage, write),
+					Usage;
+				[_] ->
+					mnesia:abort(exists)
+			end
+	end,
+	case mnesia:transaction(Ftrans) of
+		{atomic, #usage{} = U} ->
+			ok = ocs_event:notify(add_usage, U, usage),
+			{ok, U};
+		{aborted, exists} ->
+			{error, 409};
+		{aborted, Reason} ->
+			error_logger:error_report(["add_usage failed",
+					{id, Id}, {error, Reason}]),
+			{error, Reason}
+	end.
+
+-spec find_usage(Id) -> Result
+	when
+		Id :: string(),
+		Result :: {ok, Usage :: #usage{}} | {error, Reason :: term()}.
+%% @doc Find a Usage by id.
+find_usage(Id) when is_list(Id) ->
+	case mnesia:dirty_read(usage, Id) of
+		[#usage{} = U] ->
+			{ok, U};
+		[] ->
+			{error, not_found}
+	end.
+
+-spec get_usages() -> Result
+	when
+		Result :: {ok, [#usage{}]}.
+%% @doc List all Usage entries.
+get_usages() ->
+	MatchHead = #usage{_ = '_'},
+	{ok, mnesia:dirty_select(usage, [{MatchHead, [], ['$_']}])}.
+
+-spec update_usage(Usage) -> Result
+	when
+		Usage :: #usage{},
+		Result :: {ok, Usage :: #usage{}} | {error, Reason :: term()}.
+%% @doc Update a Usage.
+update_usage(#usage{id = Id} = Usage) when is_list(Id) ->
+	Now = erlang:system_time(millisecond),
+	N = erlang:unique_integer([positive]),
+	Ftrans = fun() ->
+			case mnesia:read(usage, Id, write) of
+				[#usage{}] ->
+					U1 = Usage#usage{last_modified = {Now, N}},
+					mnesia:write(usage, U1, write),
+					U1;
+				[] ->
+					mnesia:abort(not_found)
+			end
+	end,
+	case mnesia:transaction(Ftrans) of
+		{atomic, #usage{} = U} ->
+			ok = ocs_event:notify(update_usage, U, usage),
+			{ok, U};
+		{aborted, not_found} ->
+			{error, not_found};
+		{aborted, Reason} ->
+			error_logger:error_report(["update_usage failed",
+					{id, Id}, {error, Reason}]),
+			{error, Reason}
+	end.
+
+-spec remove_usage(Id) -> Result
+	when
+		Id :: string(),
+		Result :: ok | {error, Reason :: term()}.
+%% @doc Delete a Usage.
+remove_usage(Id) when is_list(Id) ->
+	Ftrans = fun() ->
+			case mnesia:read(usage, Id, write) of
+				[#usage{} = U] ->
+					mnesia:delete(usage, Id, write),
+					U;
+				[] ->
+					mnesia:abort(not_found)
+			end
+	end,
+	case mnesia:transaction(Ftrans) of
+		{atomic, #usage{} = U} ->
+			ok = ocs_event:notify(remove_usage, U, usage),
+			ok;
+		{aborted, not_found} ->
+			{error, not_found};
+		{aborted, Reason} ->
+			error_logger:error_report(["remove_usage failed",
+					{id, Id}, {error, Reason}]),
+			{error, Reason}
+	end.
+
+-spec query_usage(Cont, Id, Type, Status, SDate) -> Result
+	when
+		Cont :: start | any(),
+		Id :: Match, Type :: Match, Status :: Match, SDate :: Match,
+		Match :: string() | '_',
+		Result :: {Cont1 :: eof | any(), [#usage{}]} | {error, Reason :: term()}.
+%% @doc Query Usage entries.
+query_usage(Cont, Id, Type, Status, _SDate) ->
+	MatchHead = #usage{id = Id, type = Type, status = Status, _ = '_'},
+	MatchSpec = [{MatchHead, [], ['$_']}],
+	case mnesia:dirty_select(usage, MatchSpec, ?CHUNKSIZE, Cont) of
+		{U, Cont1} when is_list(U) ->
+			{Cont1, U};
+		'$end_of_table' ->
+			{eof, []};
+		Error ->
+			{error, Error}
+	end.
+
+%%---------------------------------------------------------------------------
+%% UsageSpecification CRUD
+%%---------------------------------------------------------------------------
+
+-spec add_usagespec(Spec) -> Result
+	when
+		Spec :: #usage_spec{},
+		Result :: {ok, Spec :: #usage_spec{}} | {error, Reason :: term()}.
+%% @doc Create a new UsageSpecification.
+add_usagespec(#usage_spec{id = Id} = Spec) when is_list(Id) ->
+	Ftrans = fun() ->
+			case mnesia:read(usage_spec, Id, read) of
+				[] ->
+					mnesia:write(usage_spec, Spec, write),
+					Spec;
+				[_] ->
+					mnesia:abort(exists)
+			end
+	end,
+	case mnesia:transaction(Ftrans) of
+		{atomic, #usage_spec{} = S} ->
+			ok = ocs_event:notify(add_usagespec, S, usage_spec),
+			{ok, S};
+		{aborted, exists} ->
+			{error, 409};
+		{aborted, Reason} ->
+			error_logger:error_report(["add_usagespec failed",
+					{id, Id}, {error, Reason}]),
+			{error, Reason}
+	end.
+
+-spec find_usagespec(Id) -> Result
+	when
+		Id :: string(),
+		Result :: {ok, Spec :: #usage_spec{}} | {error, Reason :: term()}.
+%% @doc Find UsageSpecification by id.
+find_usagespec(Id) when is_list(Id) ->
+	case mnesia:dirty_read(usage_spec, Id) of
+		[#usage_spec{} = S] ->
+			{ok, S};
+		[] ->
+			{error, not_found}
+	end.
+
+-spec get_usagespecs() -> Result
+	when
+		Result :: {ok, [#usage_spec{}]}.
+%% @doc List all UsageSpecification entries.
+get_usagespecs() ->
+	MatchHead = #usage_spec{_ = '_'},
+	{ok, mnesia:dirty_select(usage_spec, [{MatchHead, [], ['$_']}])}.
+
+-spec update_usagespec(Spec) -> Result
+	when
+		Spec :: #usage_spec{},
+		Result :: {ok, Spec :: #usage_spec{}} | {error, Reason :: term()}.
+%% @doc Update UsageSpecification.
+update_usagespec(#usage_spec{id = Id} = Spec) when is_list(Id) ->
+	Now = erlang:system_time(millisecond),
+	N = erlang:unique_integer([positive]),
+	Ftrans = fun() ->
+			case mnesia:read(usage_spec, Id, write) of
+				[#usage_spec{}] ->
+					S1 = Spec#usage_spec{last_modified = {Now, N}},
+					mnesia:write(usage_spec, S1, write),
+					S1;
+				[] ->
+					mnesia:abort(not_found)
+			end
+	end,
+	case mnesia:transaction(Ftrans) of
+		{atomic, #usage_spec{} = S} ->
+			ok = ocs_event:notify(update_usagespec, S, usage_spec),
+			{ok, S};
+		{aborted, not_found} ->
+			{error, not_found};
+		{aborted, Reason} ->
+			error_logger:error_report(["update_usagespec failed",
+					{id, Id}, {error, Reason}]),
+			{error, Reason}
+	end.
+
+-spec remove_usagespec(Id) -> Result
+	when
+		Id :: string(),
+		Result :: ok | {error, Reason :: term()}.
+%% @doc Delete UsageSpecification.
+remove_usagespec(Id) when is_list(Id) ->
+	Ftrans = fun() ->
+			case mnesia:read(usage_spec, Id, write) of
+				[#usage_spec{} = S] ->
+					mnesia:delete(usage_spec, Id, write),
+					S;
+				[] ->
+					mnesia:abort(not_found)
+			end
+	end,
+	case mnesia:transaction(Ftrans) of
+		{atomic, #usage_spec{} = S} ->
+			ok = ocs_event:notify(remove_usagespec, S, usage_spec),
+			ok;
+		{aborted, not_found} ->
+			{error, not_found};
+		{aborted, Reason} ->
+			error_logger:error_report(["remove_usagespec failed",
+					{id, Id}, {error, Reason}]),
+			{error, Reason}
+	end.
+
+-spec query_usagespec(Cont, Id, Name, Status, Version) -> Result
+	when
+		Cont :: start | any(),
+		Id :: Match, Name :: Match, Status :: Match, Version :: Match,
+		Match :: string() | '_',
+		Result :: {Cont1 :: eof | any(), [#usage_spec{}]} | {error, Reason :: term()}.
+%% @doc Query UsageSpecification entries.
+query_usagespec(Cont, Id, Name, Status, Version) ->
+	MatchHead = #usage_spec{id = Id, name = Name,
+			status = Status, version = Version, _ = '_'},
+	MatchSpec = [{MatchHead, [], ['$_']}],
+	case mnesia:dirty_select(usage_spec, MatchSpec, ?CHUNKSIZE, Cont) of
+		{S, Cont1} when is_list(S) ->
+			{Cont1, S};
+		'$end_of_table' ->
+			{eof, []};
+		Error ->
+			{error, Error}
+	end.
 

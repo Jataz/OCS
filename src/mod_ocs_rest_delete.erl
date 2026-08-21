@@ -109,10 +109,13 @@ parse_query(Resource, ModData, Uri) ->
 	parse_query1(Resource, ModData, uri_string:parse(Uri)).
 %% @hidden
 parse_query1(Resource, ModData, #{path := Path, query := Query}) ->
-	do_delete(Resource, ModData, string:lexemes(Path, [$/]),
-			uri_string:dissect_query(Query));
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
+	do_delete(Resource, ModData, Segments, uri_string:dissect_query(Query));
 parse_query1(Resource, ModData, #{path := Path}) ->
-	do_delete(Resource, ModData, string:lexemes(Path, [$/]), []);
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
+	do_delete(Resource, ModData, Segments, []);
 parse_query1(_, #mod{parsed_header = RequestHeaders,
 		data = Data} = ModData, _) ->
 	Problem = #{type => "https://datatracker.ietf.org/doc/html/"
@@ -202,6 +205,14 @@ do_delete(Resource, ModData,
 do_delete(Resource, ModData ,["usageManagement", "v1", "hub", Identity],
 		_Query) ->
 	do_response(ModData, Resource:delete_hub(Identity));
+do_delete(_Resource, ModData,
+		["usageManagement", "v1", "usage", Identity], _Query) ->
+	Usage = ocs_rest_res_usage,
+	do_response(ModData, Usage:delete_usage(Identity));
+do_delete(_Resource, ModData,
+		["usageManagement", "v1", "usageSpecification", Identity], _Query) ->
+	Usage = ocs_rest_res_usage,
+	do_response(ModData, Usage:delete_usagespec(Identity));
 do_delete(_,
 		#mod{parsed_header = RequestHeaders, data = Data} = ModData,
 		_Path, _Query) ->

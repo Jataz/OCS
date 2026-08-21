@@ -382,9 +382,13 @@ patch_replace([H | T], Value, {array, L}) ->
 %% @hidden
 patch_replace([Name | []], Value, [{Name, _} | T], Acc) ->
 	lists:reverse(Acc) ++ [{Name, Value} | T];
+patch_replace([Name | []], Value, [], Acc) ->
+	lists:reverse(Acc) ++ [{Name, Value}];
 patch_replace([Name | T1], Value1, [{Name, Value2} | T2], Acc) ->
 	Value3 = patch_replace(T1, Value1, Value2),
 	lists:reverse(Acc) ++ [{Name, Value3} | T2];
+patch_replace([Name | T1], Value1, [], Acc) when T1 =/= [] ->
+	lists:reverse(Acc) ++ [{Name, patch_replace(T1, Value1, {struct, []})}];
 patch_replace(Path, Value, [H | T], Acc) ->
 	patch_replace(Path, Value, T, [H | Acc]).
 

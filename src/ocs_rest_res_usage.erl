@@ -23,8 +23,12 @@
 
 -export([content_types_accepted/0, content_types_provided/0,
 		get_usages/2, get_usages/3, get_usages/4, get_usage/3, get_ipdr/2,
-		get_usagespec/1, get_usagespec/2]).
+		get_usagespec/1, get_usagespec/2,
+		post_usage/1, patch_usage/3, delete_usage/1,
+		post_usagespec/1, patch_usagespec/3, delete_usagespec/1]).
 -export([usage_aaa_acct/2]).
+
+-include("ocs.hrl").
 
 -include_lib("radius/include/radius.hrl").
 -include("ocs_log.hrl").
@@ -46,7 +50,8 @@
 		ContentTypes :: list().
 %% @doc Provides list of resource representations accepted.
 content_types_accepted() ->
-	["application/json"].
+	["application/json", "application/json-patch+json",
+		"application/merge-patch+json"].
 
 -spec content_types_provided() -> ContentTypes
 	when
@@ -71,7 +76,15 @@ content_types_provided() ->
 %% @equiv get_usages(voip, Query, Headers)
 %% @hidden
 get_usages(Query, Headers) ->
-	get_usages(voip, Query, Headers).
+	case ocs:get_usages() of
+		{ok, Usages} ->
+			RespHeaders = [{content_type, "application/json"}],
+			Array = lists:map(fun usage/1, Usages),
+			Body = mochijson:encode({array, Array}),
+			{ok, RespHeaders, Body};
+		{error, _Reason} ->
+			get_usages(voip, Query, Headers)
+	end.
 
 -spec get_usages(Type, Query, Headers) -> Result
 	when
@@ -242,6 +255,16 @@ get_usage("acct-" ++ _ = Id, [] = _Query, _Headers) ->
 	catch
 		_:_Reason1 ->
 			{error, 404}
+	end;
+get_usage(Id, _Query, _Headers) when is_list(Id) ->
+	case ocs:find_usage(Id) of
+		{ok, #usage{} = U} ->
+			RespHeaders = [{content_type, "application/json"},
+					{etag, ocs_rest:etag(U#usage.last_modified)}],
+			Body = mochijson:encode(usage(U)),
+			{ok, RespHeaders, Body};
+		{error, not_found} ->
+			{error, 404}
 	end.
 
 -spec get_usagespec(Query) -> Result
@@ -262,9 +285,13 @@ get_usage("acct-" ++ _ = Id, [] = _Query, _Headers) ->
 %% @todo http transfer usage spec
 get_usagespec([] = _Query) ->
 	RespHeaders = [{content_type, "application/json"}],
-	Body = mochijson:encode({array, [spec_aaa_auth(),
-			spec_aaa_acct(), spec_public_wlan(),
-			spec_voip()]}),
+	BuiltIn = [spec_aaa_auth(), spec_aaa_acct(), spec_public_wlan(),
+			spec_voip()],
+	Custom = case ocs:get_usagespecs() of
+		{ok, Specs} -> lists:map(fun usagespec/1, Specs);
+		_ -> []
+	end,
+	Body = mochijson:encode({array, BuiltIn ++ Custom}),
 	{ok, RespHeaders, Body};
 get_usagespec(Query) ->
 	RespHeaders = [{content_type, "application/json"}],
@@ -354,8 +381,16 @@ get_usagespec("HTTPTransferUsageSpec", [] = _Query) ->
 	RespHeaders = [{content_type, "application/json"}],
 	Body = mochijson:encode(spec_http_transfer()),
 	{ok, RespHeaders, Body};
-get_usagespec(_Id, _Query) ->
-	{error, 404}.
+get_usagespec(Id, Query) when is_list(Id), is_list(Query) ->
+	case ocs:find_usagespec(Id) of
+		{ok, #usage_spec{} = S} ->
+			RespHeaders = [{content_type, "application/json"},
+					{etag, ocs_rest:etag(S#usage_spec.last_modified)}],
+			Body = mochijson:encode(usagespec(S)),
+			{ok, RespHeaders, Body};
+		{error, not_found} ->
+			{error, 404}
+	end.
 
 -spec get_ipdr(Type, Query) -> Result
 	when
@@ -4543,4 +4578,630 @@ rev('_') ->
 	'_';
 rev(Attributes) when is_list(Attributes) ->
 	lists:reverse(Attributes).
+
+%%---------------------------------------------------------------------------
+%% @doc Create a new Usage (POST /usageManagement/v1/usage)
+%% @private
+%%---------------------------------------------------------------------------
+-spec post_usage(RequestBody :: string() | binary()) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+post_usage(RequestBody) when is_list(RequestBody) ->
+	post_usage(list_to_binary(RequestBody));
+post_usage(RequestBody) when is_binary(RequestBody) ->
+	try mochijson:decode(RequestBody) of
+		{struct, _} = U ->
+			usage_parse(U)
+	catch
+		_:_Reason ->
+			{error, 400}
+	end.
+
+-spec usage_parse({struct, [tuple()]}) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+usage_parse({struct, Attrs}) ->
+	try usage1(Attrs) of
+		#usage{} = Usage ->
+			case ocs:add_usage(Usage) of
+				{ok, #usage{id = Id, last_modified = LM} = Usage1} ->
+					Body = mochijson:encode(usage(Usage1)),
+					Etag = ocs_rest:etag(LM),
+					Href = ?usagePath ++ Id,
+					Headers = [{content_type, "application/json"},
+							{location, Href}, {etag, Etag}],
+					{ok, Headers, Body};
+				{error, 409} ->
+					{error, 409};
+				{error, Reason} ->
+					error_logger:error_report(["Create usage failed",
+							{error, Reason}]),
+					{error, 500}
+			end;
+		{error, Status} ->
+			{error, Status}
+	catch
+		exit:{timeout, _} ->
+			{error, 504}
+	end.
+
+usage1(Attrs) ->
+	usage1(Attrs, #usage{}).
+usage1([{_, undefined} | T], Acc) ->
+	usage1(T, Acc);
+usage1([{"id", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{id = Value});
+usage1([{"href", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{href = Value});
+usage1([{"type", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{type = Value});
+usage1([{"usageType", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{type = Value});
+usage1([{"status", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{status = list_to_atom(Value)});
+usage1([{"description", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{description = Value});
+usage1([{"baseType", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{base_type = Value});
+usage1([{"schemaLocation", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{schema = Value});
+usage1([{"date", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{usage_date = ocs_rest:iso8601(strip_tz(Value))});
+usage1([{"usageDate", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{usage_date = ocs_rest:iso8601(strip_tz(Value))});
+usage1([{"name", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{name = Value});
+usage1([{"@type", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{class_type = Value});
+usage1([{"@baseType", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{base_type = Value});
+usage1([{"@schemaLocation", Value} | T], Acc) when is_list(Value) ->
+	usage1(T, Acc#usage{schema = Value});
+usage1([{"usageCharacteristic", {array, Chars}} | T], Acc) ->
+	Chars1 = usage_chars(Chars, []),
+	usage1(T, Acc#usage{usage_characteristic = Chars1});
+usage1([{"usageSpecification", {struct, Uspec}} | T], Acc) ->
+	#pla_ref{} = R = usageref(Uspec, #pla_ref{}),
+	usage1(T, Acc#usage{usage_spec = R});
+usage1([{"usageSpecification", Value} | T], Acc) when is_list(Value) ->
+	R = #pla_ref{id = Value, href = ?usageSpecPath ++ Value},
+	usage1(T, Acc#usage{usage_spec = R});
+usage1([{"ratedProductUsage", {array, RpuList}} | T], Acc) ->
+	Rpu1 = rated_product_usage(RpuList, []),
+	usage1(T, Acc#usage{rated_product_usage = Rpu1});
+usage1([{"relatedParty", {array, RpList}} | T], Acc) ->
+	Rp1 = related_party(RpList, []),
+	usage1(T, Acc#usage{related_party = Rp1});
+usage1([_H | T], Acc) ->
+	usage1(T, Acc);
+usage1([], Acc) ->
+	Now = erlang:system_time(millisecond),
+	N = erlang:unique_integer([positive]),
+	Acc#usage{start_date = case Acc#usage.start_date of
+				undefined -> Now;
+				SD -> SD
+			end, id = case Acc#usage.id of
+				undefined -> "usage-" ++ integer_to_list(N);
+				ID -> ID
+			end, href = case Acc#usage.href of
+				undefined -> ?usagePath ++ (case Acc#usage.id of
+						undefined -> "usage-" ++ integer_to_list(N);
+						ID -> ID
+					end);
+				H -> H
+			end,
+			last_modified = {Now, N}}.
+
+usage_chars([{struct, [{_, undefined}]} | T], Acc) ->
+	usage_chars(T, Acc);
+usage_chars([{struct, Attrs} | T], Acc) ->
+	usage_chars(T, [usage_char(Attrs, #char_value_use{}) | Acc]);
+usage_chars([], Acc) ->
+	lists:reverse(Acc).
+
+usage_char([{_, undefined} | T], Acc) ->
+	usage_char(T, Acc);
+usage_char([{"name", Value} | T], Acc) when is_list(Value) ->
+	usage_char(T, Acc#char_value_use{name = Value});
+usage_char([{"value", Value} | T], Acc) ->
+	usage_char(T, Acc#char_value_use{values = [#char_value{value = Value}]});
+usage_char([{"@type", Value} | T], Acc) when is_list(Value) ->
+	usage_char(T, Acc#char_value_use{type = Value});
+usage_char([_ | T], Acc) ->
+	usage_char(T, Acc);
+usage_char([], Acc) ->
+	Acc.
+
+usageref([{_, undefined} | T], Acc) ->
+	usageref(T, Acc);
+usageref([{"id", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{id = Value,
+			href = ?usageSpecPath ++ Value});
+usageref([{"href", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{href = Value});
+usageref([{"name", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{name = Value});
+usageref([{"@referredType", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{ref_type = Value});
+usageref([{"@type", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{class_type = Value});
+usageref([{"@baseType", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{base_type = Value});
+usageref([{"@schemaLocation", Value} | T], Acc) when is_list(Value) ->
+	usageref(T, Acc#pla_ref{schema = Value});
+usageref([_ | T], Acc) ->
+	usageref(T, Acc);
+usageref([], Acc) ->
+	Acc.
+
+rated_product_usage([], Acc) ->
+	lists:reverse(Acc);
+rated_product_usage([{struct, Attrs} | T], Acc) ->
+	rated_product_usage(T, [rated_pu1(Attrs, #rated_product_usage{}) | Acc]).
+
+rated_pu1([], Acc) -> Acc;
+rated_pu1([{_, undefined} | T], Acc) -> rated_pu1(T, Acc);
+rated_pu1([{"ratingDate", V} | T], Acc) when is_list(V) ->
+	rated_pu1(T, Acc#rated_product_usage{rating_date = ocs_rest:iso8601(strip_tz(V))});
+rated_pu1([{"taxIncludedRatingAmount", V} | T], Acc) when is_integer(V) ->
+	rated_pu1(T, Acc#rated_product_usage{amount = V});
+rated_pu1([{"taxIncludedRatingAmount", V} | T], Acc) when is_float(V) ->
+	rated_pu1(T, Acc#rated_product_usage{amount = round(V)});
+rated_pu1([{"ratingAmountType", V} | T], Acc) when is_list(V) ->
+	rated_pu1(T, Acc#rated_product_usage{description = V});
+rated_pu1([_ | T], Acc) -> rated_pu1(T, Acc).
+
+related_party([], Acc) -> lists:reverse(Acc);
+related_party([{struct, Attrs} | T], Acc) ->
+	related_party(T, [rel_party(Attrs, #pla_ref{}) | Acc]).
+
+rel_party([], Acc) -> Acc;
+rel_party([{_, undefined} | T], Acc) -> rel_party(T, Acc);
+rel_party([{"id", V} | T], Acc) when is_list(V) ->
+	rel_party(T, Acc#pla_ref{id = V});
+rel_party([{"href", V} | T], Acc) when is_list(V) ->
+	rel_party(T, Acc#pla_ref{href = V});
+rel_party([{"name", V} | T], Acc) when is_list(V) ->
+	rel_party(T, Acc#pla_ref{name = V});
+rel_party([{"role", V} | T], Acc) when is_list(V) ->
+	rel_party(T, Acc#pla_ref{description = V});
+rel_party([_ | T], Acc) -> rel_party(T, Acc).
+
+%% @hidden
+-spec usage(#usage{}) -> {struct, [tuple()]}.
+usage(#usage{} = U) ->
+	usage(record_info(fields, usage), U, []).
+usage([id | T], #usage{id = Id} = U, Acc) when is_list(Id) ->
+	usage(T, U, [{"id", Id} | Acc]);
+usage([href | T], #usage{href = Href} = U, Acc) when is_list(Href) ->
+	usage(T, U, [{"href", Href} | Acc]);
+usage([type | T], #usage{type = Type} = U, Acc) when is_list(Type) ->
+	usage(T, U, [{"type", Type} | Acc]);
+usage([name | T], #usage{name = Name} = U, Acc) when is_list(Name) ->
+	usage(T, U, [{"name", Name} | Acc]);
+usage([class_type | T], #usage{class_type = CT} = U, Acc) when is_list(CT) ->
+	usage(T, U, [{"@type", CT} | Acc]);
+usage([base_type | T], #usage{base_type = BT} = U, Acc) when is_list(BT) ->
+	usage(T, U, [{"@baseType", BT} | Acc]);
+usage([schema | T], #usage{schema = S} = U, Acc) when is_list(S) ->
+	usage(T, U, [{"@schemaLocation", S} | Acc]);
+usage([status | T], #usage{status = Status} = U, Acc)
+		when Status /= undefined ->
+	StatusS = case is_atom(Status) of true -> atom_to_list(Status); _ -> Status end,
+	usage(T, U, [{"status", StatusS} | Acc]);
+usage([description | T], #usage{description = D} = U, Acc) when is_list(D) ->
+	usage(T, U, [{"description", D} | Acc]);
+usage([start_date | T], #usage{start_date = SD} = U, Acc)
+		when is_integer(SD) ->
+	usage(T, U, [{"startDate", ocs_rest:iso8601(SD)} | Acc]);
+usage([usage_date | T], #usage{usage_date = UD} = U, Acc)
+		when is_integer(UD) ->
+	usage(T, U, [{"usageDate", ocs_rest:iso8601(UD)} | Acc]);
+usage([usage_spec | T], #usage{usage_spec = #pla_ref{id = Sid} = R} = U, Acc)
+		when is_list(Sid) ->
+	Shref = case R#pla_ref.href of
+		undefined when is_list(Sid) -> ?usageSpecPath ++ Sid;
+		H1 -> H1
+	end,
+	L1 = [{"id", Sid}, {"href", Shref}]
+		++ case R#pla_ref.name of
+			undefined -> []; Nm -> [{"name", Nm}] end
+		++ case R#pla_ref.class_type of
+			undefined -> []; CT1 -> [{"@type", CT1}] end
+		++ case R#pla_ref.ref_type of
+			undefined -> []; RT -> [{"@referredType", RT}] end,
+	usage(T, U, [{"usageSpecification", {struct, L1}} | Acc]);
+usage([usage_characteristic | T],
+		#usage{usage_characteristic = [_ | _] = Chars} = U, Acc) ->
+	Chars1 = [usage_char_out(C) || C <- Chars],
+	usage(T, U, [{"usageCharacteristic", {array, Chars1}} | Acc]);
+usage([rated_product_usage | T],
+		#usage{rated_product_usage = [_ | _] = Rpu} = U, Acc) ->
+	R1 = [rated_pu_out(P) || P <- Rpu],
+	usage(T, U, [{"ratedProductUsage", {array, R1}} | Acc]);
+usage([related_party | T],
+		#usage{related_party = [_ | _] = Rp} = U, Acc) ->
+	Rp1 = [{struct,
+			[{"id", I} || I <- [R#pla_ref.id], is_list(I)]
+			++ [{"href", H1} || H1 <- [R#pla_ref.href], is_list(H1)]
+			++ [{"name", Nm} || Nm <- [R#pla_ref.name], is_list(Nm)]
+			++ [{"role", D} || D <- [R#pla_ref.description], is_list(D)]}
+			|| R <- Rp],
+	usage(T, U, [{"relatedParty", {array, Rp1}} | Acc]);
+usage([_H | T], U, Acc) ->
+	usage(T, U, Acc);
+usage([], _U, Acc) ->
+	{struct, lists:reverse(Acc)}.
+
+usage_char_out(#char_value_use{name = N, values = Vals, type = CT}) ->
+	V = case Vals of
+		[#char_value{value = Value} | _] -> Value;
+		_ -> undefined
+	end,
+	L1 = [{"name", N} || N /= undefined]
+		++ [{"value", V} || V /= undefined]
+		++ [{"@type", CT} || CT /= undefined],
+	{struct, L1}.
+
+rated_pu_out(#rated_product_usage{} = P) ->
+	L1 = case P#rated_product_usage.description of
+		undefined -> []; D -> [{"ratingAmountType", D}] end
+		++ case P#rated_product_usage.amount of
+			undefined -> []; A -> [{"taxIncludedRatingAmount", A}] end
+		++ case P#rated_product_usage.rating_date of
+			undefined -> []; RD -> [{"ratingDate", ocs_rest:iso8601(RD)}] end,
+	{struct, L1}.
+
+%%---------------------------------------------------------------------------
+%% @doc Update Usage (PATCH)
+%% @private
+%%---------------------------------------------------------------------------
+-spec patch_usage(Id :: string(), Etag :: string(),
+		RequestBody :: string() | binary()) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+patch_usage(Id, Etag, Body) when is_list(Id) ->
+	case ocs:find_usage(Id) of
+		{ok, #usage{last_modified = LM} = U} ->
+			case ocs_rest:etag(LM) of
+				Etag ->
+					{struct, Attrs} = mochijson:decode(Body),
+					U1 = #usage{} = patch_usage_fields(U, Attrs),
+					case ocs:update_usage(U1) of
+						{ok, #usage{last_modified = LM2} = U2} ->
+							RBody = mochijson:encode(usage(U2)),
+							Headers = [{content_type, "application/json"},
+									{etag, ocs_rest:etag(LM2)}],
+							{ok, Headers, RBody};
+						{error, Status} when is_integer(Status) ->
+							{error, Status};
+						{error, Reason} ->
+							error_logger:error_report(
+									["PATCH usage failed",
+									{id, Id}, {error, Reason}]),
+							{error, 500}
+					end;
+				_ ->
+					{error, 412}
+			end;
+		{error, not_found} ->
+			{error, 404}
+	end.
+
+patch_usage_fields(U, []) -> U;
+patch_usage_fields(U, [{_, undefined} | T]) ->
+	patch_usage_fields(U, T);
+patch_usage_fields(#usage{} = U, [{"status", V} | T]) when is_list(V) ->
+	patch_usage_fields(U#usage{status = list_to_atom(V)}, T);
+patch_usage_fields(#usage{} = U, [{"description", V} | T]) when is_list(V) ->
+	patch_usage_fields(U#usage{description = V}, T);
+patch_usage_fields(#usage{} = U, [{"usageCharacteristic", {array, Chars}} | T]) ->
+	Chars1 = usage_chars(Chars, []),
+	patch_usage_fields(U#usage{usage_characteristic = Chars1}, T);
+patch_usage_fields(#usage{} = U, [{"ratedProductUsage", {array, Rpu}} | T]) ->
+	Rpu1 = rated_product_usage(Rpu, []),
+	patch_usage_fields(U#usage{rated_product_usage = Rpu1}, T);
+patch_usage_fields(U, [_ | T]) ->
+	patch_usage_fields(U, T).
+
+%%---------------------------------------------------------------------------
+%% @doc Delete Usage (DELETE)
+%% @private
+%%---------------------------------------------------------------------------
+-spec delete_usage(Id :: string()) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+delete_usage(Id) ->
+	case ocs:remove_usage(Id) of
+		ok ->
+			{ok, [], []};
+		{error, not_found} ->
+			{error, 404};
+		{error, Status} when is_integer(Status) ->
+			{error, Status};
+		{error, Reason} ->
+			error_logger:error_report(["Delete usage failed",
+					{id, Id}, {error, Reason}]),
+			{error, 500}
+	end.
+
+%%---------------------------------------------------------------------------
+%% @doc Create UsageSpecification (POST)
+%% @private
+%%---------------------------------------------------------------------------
+-spec post_usagespec(RequestBody :: string() | binary()) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+post_usagespec(RequestBody) when is_list(RequestBody) ->
+	post_usagespec(list_to_binary(RequestBody));
+post_usagespec(RequestBody) when is_binary(RequestBody) ->
+	try mochijson:decode(RequestBody) of
+		{struct, Attrs} ->
+			usagespec1(Attrs, #usage_spec{})
+	catch
+		_:_Reason ->
+			{error, 400}
+	end.
+
+usagespec1([], Acc) ->
+	N = erlang:unique_integer([positive]),
+	Now = erlang:system_time(millisecond),
+	#usage_spec{id = Id, name = NM1, href = H} = Acc,
+	Acc1 = Acc#usage_spec{
+		id = case Id of
+			undefined -> "usagespec-" ++ integer_to_list(N);
+			_ -> Id
+		end,
+		name = case NM1 of
+			undefined -> "usagespec-" ++ integer_to_list(N);
+			_ -> NM1
+		end,
+		href = case H of
+			undefined -> ?usageSpecPath
+					++ (case Id of undefined ->
+						"usagespec-" ++ integer_to_list(N);
+						_ -> Id end);
+			_ -> H
+		end,
+		last_modified = {Now, N}},
+	case ocs:add_usagespec(Acc1) of
+		{ok, #usage_spec{id = Id2, last_modified = LM2} = S} ->
+			RBody = mochijson:encode(usagespec(S)),
+			Headers = [{content_type, "application/json"},
+					{location, ?usageSpecPath ++ Id2},
+					{etag, ocs_rest:etag(LM2)}],
+			{ok, Headers, RBody};
+		{error, 409} ->
+			{error, 409};
+		{error, Reason} ->
+			error_logger:error_report(["Create usageSpec failed",
+					{error, Reason}]),
+			{error, 500}
+	end;
+usagespec1([{_, undefined} | T], Acc) -> usagespec1(T, Acc);
+usagespec1([{"id", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{id = V});
+usagespec1([{"href", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{href = V});
+usagespec1([{"name", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{name = V});
+usagespec1([{"description", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{description = V});
+usagespec1([{"classType", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{class_type = V});
+usagespec1([{"@type", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{class_type = V});
+usagespec1([{"@baseType", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{base_type = V});
+usagespec1([{"@schemaLocation", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{schema = V});
+usagespec1([{"version", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{version = V});
+usagespec1([{"validFor", {struct, [{_, undefined}]}} | T], Acc) ->
+	usagespec1(T, Acc);
+usagespec1([{"validFor", {struct, VfProps}} | T], Acc) ->
+	{SDate, EDate} = valid_for(VfProps),
+	usagespec1(T, Acc#usage_spec{start_date = SDate, end_date = EDate});
+usagespec1([{"lifecycleStatus", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{status = list_to_atom(V)});
+usagespec1([{"status", V} | T], Acc) when is_list(V) ->
+	usagespec1(T, Acc#usage_spec{status = list_to_atom(V)});
+usagespec1([{"usageSpecCharacteristic", {array, Chars}} | T], Acc) ->
+	Chars1 = spec_chars(Chars, []),
+	usagespec1(T, Acc#usage_spec{char_value_use = Chars1});
+usagespec1([_ | T], Acc) ->
+	usagespec1(T, Acc).
+
+valid_for(Props) -> valid_for(Props, {undefined, undefined}).
+valid_for([], {S, E}) -> {S, E};
+valid_for([{"startDateTime", V} | T], {_, E}) when is_list(V) ->
+	valid_for(T, {ocs_rest:iso8601(strip_tz(V)), E});
+valid_for([{"endDateTime", V} | T], {S, _}) when is_list(V) ->
+	valid_for(T, {S, ocs_rest:iso8601(strip_tz(V))});
+valid_for([_ | T], Acc) -> valid_for(T, Acc).
+
+spec_chars([], Acc) -> lists:reverse(Acc);
+spec_chars([{struct, Attrs} | T], Acc) ->
+	spec_chars(T, [spec_char1(Attrs, #char_value_use{}) | Acc]).
+
+spec_char1([], Acc) -> Acc;
+spec_char1([{_, undefined} | T], Acc) -> spec_char1(T, Acc);
+spec_char1([{"name", V} | T], Acc) when is_list(V) ->
+	spec_char1(T, Acc#char_value_use{name = V});
+spec_char1([{"description", V} | T], Acc) when is_list(V) ->
+	spec_char1(T, Acc#char_value_use{description = V});
+spec_char1([{"valueType", V} | T], Acc) when is_list(V) ->
+	spec_char1(T, Acc#char_value_use{type = V});
+spec_char1([{"minCardinality", V} | T], Acc) when is_integer(V) ->
+	spec_char1(T, Acc#char_value_use{min = V});
+spec_char1([{"maxCardinality", V} | T], Acc) when is_integer(V) ->
+	spec_char1(T, Acc#char_value_use{max = V});
+spec_char1([{"@type", V} | T], Acc) when is_list(V) ->
+	spec_char1(T, Acc#char_value_use{type = V});
+spec_char1([_ | T], Acc) -> spec_char1(T, Acc).
+
+%% @hidden
+-spec usagespec(#usage_spec{}) -> {struct, [tuple()]}.
+usagespec(#usage_spec{} = S) ->
+	usagespec(record_info(fields, usage_spec), S, []).
+usagespec([id | T], #usage_spec{id = Id} = S, Acc) when is_list(Id) ->
+	usagespec(T, S, [{"id", Id} | Acc]);
+usagespec([href | T], #usage_spec{href = Href} = S, Acc) when is_list(Href) ->
+	usagespec(T, S, [{"href", Href} | Acc]);
+usagespec([name | T], #usage_spec{name = N} = S, Acc) when is_list(N) ->
+	usagespec(T, S, [{"name", N} | Acc]);
+usagespec([class_type | T], #usage_spec{class_type = CT} = S, Acc) when is_list(CT) ->
+	usagespec(T, S, [{"@type", CT} | Acc]);
+usagespec([base_type | T], #usage_spec{base_type = BT} = S, Acc) when is_list(BT) ->
+	usagespec(T, S, [{"@baseType", BT} | Acc]);
+usagespec([schema | T], #usage_spec{schema = Sc} = S, Acc) when is_list(Sc) ->
+	usagespec(T, S, [{"@schemaLocation", Sc} | Acc]);
+usagespec([description | T], #usage_spec{description = D} = S, Acc) when is_list(D) ->
+	usagespec(T, S, [{"description", D} | Acc]);
+usagespec([version | T], #usage_spec{version = V} = S, Acc) when is_list(V) ->
+	usagespec(T, S, [{"version", V} | Acc]);
+usagespec([status | T], #usage_spec{status = St} = S, Acc)
+		when St /= undefined ->
+	StatusS = case is_atom(St) of true -> atom_to_list(St); _ -> St end,
+	usagespec(T, S, [{"status", StatusS} | Acc]);
+usagespec([start_date | T],
+		#usage_spec{start_date = SD, end_date = ED} = S, Acc)
+		when is_integer(SD); is_integer(ED) ->
+	Vf1 = case is_integer(SD) of
+		true -> [{"startDateTime", ocs_rest:iso8601(SD)}];
+		_ -> []
+	end,
+	Vf2 = case is_integer(ED) of
+		true -> Vf1 ++ [{"endDateTime", ocs_rest:iso8601(ED)}];
+		_ -> Vf1
+	end,
+	usagespec(T, S, [{"validFor", {struct, Vf2}} | Acc]);
+usagespec([char_value_use | T],
+		#usage_spec{char_value_use = [_ | _] = Chars} = S, Acc) ->
+	C = [{struct,
+			[{"name", N} || N <- [SC#char_value_use.name], is_list(N)]
+			++ [{"description", D} || D <- [SC#char_value_use.description], is_list(D)]
+			++ [{"valueType", VT} || VT <- [SC#char_value_use.type], is_list(VT)]
+			++ [{"minCardinality", MN} || MN <- [SC#char_value_use.min],
+					is_integer(MN)]
+			++ [{"maxCardinality", MX} || MX <- [SC#char_value_use.max],
+					is_integer(MX)]}
+			|| SC <- Chars],
+	usagespec(T, S, [{"usageSpecCharacteristic", {array, C}} | Acc]);
+usagespec([_H | T], S, Acc) ->
+	usagespec(T, S, Acc);
+usagespec([], _S, Acc) ->
+	{struct, lists:reverse(Acc)}.
+
+%%---------------------------------------------------------------------------
+%% @doc Update UsageSpecification (PATCH)
+%% @private
+%%---------------------------------------------------------------------------
+-spec patch_usagespec(Id :: string(), Etag :: string(),
+		RequestBody :: string() | binary()) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+patch_usagespec(Id, Etag, Body) when is_list(Id) ->
+	case ocs:find_usagespec(Id) of
+		{ok, #usage_spec{last_modified = LM} = U} ->
+			case ocs_rest:etag(LM) of
+				Etag ->
+					{struct, Attrs} = mochijson:decode(Body),
+					U1 = #usage_spec{} = patch_usagespec_fields(U, Attrs),
+					case ocs:update_usagespec(U1) of
+						{ok, #usage_spec{last_modified = LM2} = U2} ->
+							RBody = mochijson:encode(usagespec(U2)),
+							Headers = [{content_type, "application/json"},
+									{etag, ocs_rest:etag(LM2)}],
+							{ok, Headers, RBody};
+						{error, Status} when is_integer(Status) ->
+							{error, Status};
+						{error, Reason} ->
+							error_logger:error_report(
+									["PATCH usageSpec failed",
+									{id, Id}, {error, Reason}]),
+							{error, 500}
+					end;
+				_ ->
+					{error, 412}
+			end;
+		{error, not_found} ->
+			{error, 404}
+	end.
+
+patch_usagespec_fields(U, []) -> U;
+patch_usagespec_fields(U, [{_, undefined} | T]) ->
+	patch_usagespec_fields(U, T);
+patch_usagespec_fields(#usage_spec{} = U, [{"name", V} | T]) when is_list(V) ->
+	patch_usagespec_fields(U#usage_spec{name = V}, T);
+patch_usagespec_fields(#usage_spec{} = U,
+		[{"description", V} | T]) when is_list(V) ->
+	patch_usagespec_fields(U#usage_spec{description = V}, T);
+patch_usagespec_fields(#usage_spec{} = U,
+		[{"status", V} | T]) when is_list(V) ->
+	patch_usagespec_fields(
+			U#usage_spec{status = list_to_atom(V)}, T);
+patch_usagespec_fields(#usage_spec{} = U,
+		[{"lifecycleStatus", V} | T]) when is_list(V) ->
+	patch_usagespec_fields(
+			U#usage_spec{status = list_to_atom(V)}, T);
+patch_usagespec_fields(#usage_spec{} = U,
+		[{"version", V} | T]) when is_list(V) ->
+	patch_usagespec_fields(U#usage_spec{version = V}, T);
+patch_usagespec_fields(#usage_spec{} = U,
+		[{"validFor", {struct, VfProps}} | T]) ->
+	{SDate, EDate} = valid_for(VfProps),
+	patch_usagespec_fields(U#usage_spec{
+			start_date = SDate, end_date = EDate}, T);
+patch_usagespec_fields(#usage_spec{} = U,
+		[{"usageSpecCharacteristic", {array, Chars}} | T]) ->
+	Chars1 = spec_chars(Chars, []),
+	patch_usagespec_fields(U#usage_spec{char_value_use = Chars1}, T);
+patch_usagespec_fields(U, [_ | T]) ->
+	patch_usagespec_fields(U, T).
+
+%%---------------------------------------------------------------------------
+%% @doc Delete UsageSpecification (DELETE)
+%% @private
+%%---------------------------------------------------------------------------
+-spec delete_usagespec(Id :: string()) -> Result
+	when
+		Result :: {ok, Headers :: [tuple()], Body :: iolist()}
+				| {error, ErrorCode :: pos_integer()}.
+delete_usagespec(Id) ->
+	case ocs:remove_usagespec(Id) of
+		ok ->
+			{ok, [], []};
+		{error, not_found} ->
+			{error, 404};
+		{error, Status} when is_integer(Status) ->
+			{error, Status};
+		{error, Reason} ->
+			error_logger:error_report(["Delete usageSpec failed",
+					{id, Id}, {error, Reason}]),
+			{error, 500}
+	end.
+
+strip_tz(V) when is_list(V) ->
+	case lists:reverse(V) of
+		[$Z | Rest] -> lists:reverse(Rest);
+		_ ->
+			case string:rstr(V, "+") of
+				0 ->
+					case string:rstr(V, "-") of
+						0 -> V;
+						I when I > 10 -> lists:sublist(V, I - 1);
+						_ -> V
+					end;
+				I when I > 10 -> lists:sublist(V, I - 1);
+				_ -> V
+			end
+	end;
+strip_tz(V) -> V.
 

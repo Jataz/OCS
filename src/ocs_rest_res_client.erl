@@ -32,7 +32,8 @@
 		ContentTypes :: list().
 %% @doc Provides list of resource representations accepted.
 content_types_accepted() ->
-	["application/json", "application/json-patch+json"].
+	["application/json", "application/json-patch+json",
+		"application/merge-patch+json"].
 
 -spec content_types_provided() -> ContentTypes
 	when
@@ -344,6 +345,58 @@ patch_client2(Address, _Etag, "application/json-patch+json",
 					title => "Bad Request",
 					detail => "Exception occurred parsing patch operations"},
 			{error, 400, Problem1}
+	end;
+patch_client2(Address, _Etag, "application/merge-patch+json",
+		Client, {struct, MergedObject0}) ->
+	try
+		{struct, Current} = client(Client),
+		% RFC 7396: merge MergedObject0 over Current, replacing keys or null-removing
+		Merged1 = lists:foldl(fun({K, null}, Acc) ->
+						lists:keydelete(K, 1, Acc);
+				   ({K, V}, Acc) ->
+						lists:keystore(K, 1, Acc, {K, V})
+				end, Current, MergedObject0),
+		Json = {struct, Merged1},
+		Client1 = client(Json),
+		F = fun() ->
+			case mnesia:read(client, Address, write) of
+				[_] ->
+					TS = erlang:system_time(millisecond),
+					N = erlang:unique_integer([positive]),
+					LM = {TS, N},
+					ok = mnesia:write(Client1#client{last_modified = LM}),
+					LM;
+				[] ->
+					throw(not_found)
+			end
+		end,
+		case mnesia:transaction(F) of
+			{atomic, LastModified} ->
+				ID = inet:ntoa(Address),
+				Location = "/ocs/v1/client" ++ ID,
+				Headers = [{content_type, "application/json"},
+					{location, Location}, {etag, ocs_rest:etag(LastModified)}],
+				Body = mochijson:encode(Json),
+				{ok, Headers, Body};
+			{aborted, {throw, not_found}} ->
+				{error, 404};
+			{aborted, _Reason} ->
+				Problem = #{type => "about:blank",
+						title => "Internal Server Error",
+						detail => "Exception occurred updating Client table"},
+				{error, 500, Problem}
+		end
+	catch
+		not_found ->
+			Problem1 = #{type => "about:blank",
+					title => "Not Found",
+					detail => "No such IP address in Client table"},
+			{error, 404, Problem1};
+		_:_ ->
+			Problem2 = #{type => "about:blank",
+					title => "Bad Request",
+					detail => "Exception occurred parsing patch operations"},
+			{error, 400, Problem2}
 	end.
 %% @hidden
 patch_client3(Id, Port, Protocol, NewPassword, Etag) ->
@@ -607,24 +660,34 @@ client([address | T], #client{address = Address} = C, Acc)
 	Id = inet:ntoa(Address),
 	Header = [{"href","/ocs/v1/client/" ++ Id}, {"id", Id}],
 	client(T, C, Acc ++ Header);
-client([port | T], #client{port = Port} = C, Acc)
-		when is_integer(Port) ->
+client([address | T], C, Acc) ->
+	client(T, C, Acc);
+client([port | T], #client{port = Port} = C, Acc) when is_integer(Port) ->
 	client(T, C, [{"port", Port} | Acc]);
-client([secret | T], #client{secret = Secret} = C, Acc)
-		when is_binary(Secret) ->
+client([port | T], C, Acc) ->
+	client(T, C, [{"port", null} | Acc]);
+client([secret | T], #client{secret = Secret} = C, Acc) when is_binary(Secret) ->
 	client(T, C, [{"secret", binary_to_list(Secret)} | Acc]);
+client([secret | T], C, Acc) ->
+	client(T, C, [{"secret", null} | Acc]);
 client([protocol | T], #client{protocol = radius} = C, Acc) ->
 	client(T, C, [{"protocol", "RADIUS"} | Acc]);
 client([protocol | T], #client{protocol = diameter} = C, Acc) ->
 	client(T, C, [{"protocol", "DIAMETER"} | Acc]);
-client([identifier| T], #client{identifier = Identifier} = C, Acc)
-		when is_binary(Identifier) ->
+client([protocol | T], C, Acc) ->
+	client(T, C, [{"protocol", null} | Acc]);
+client([identifier| T], #client{identifier = Identifier} = C, Acc) when is_binary(Identifier) ->
 	client(T, C, [{"identifier", binary_to_list(Identifier)} | Acc]);
-client([password_required | T], #client{password_required = false} = C, Acc) ->
-	client(T, C, [{"passwordRequired", false} | Acc]);
-client([trusted| T], #client{trusted = Trusted} = C, Acc)
-		when is_boolean(Trusted) ->
+client([identifier| T], C, Acc) ->
+	client(T, C, [{"identifier", null} | Acc]);
+client([password_required | T], #client{password_required = PwdReq} = C, Acc) when is_boolean(PwdReq) ->
+	client(T, C, [{"passwordRequired", PwdReq} | Acc]);
+client([password_required | T], C, Acc) ->
+	client(T, C, [{"passwordRequired", true} | Acc]);
+client([trusted| T], #client{trusted = Trusted} = C, Acc) when is_boolean(Trusted) ->
 	client(T, C, [{"trusted", Trusted} | Acc]);
+client([trusted| T], C, Acc) ->
+	client(T, C, [{"trusted", true} | Acc]);
 client([_ | T], Client, Acc) ->
 	client(T, Client, Acc);
 client([], _, Acc) ->
@@ -638,9 +701,13 @@ client([{"href", _} | T], Acc) ->
 client([{"port", Port} | T], Acc)
 		when is_integer(Port) ->
 	client(T, Acc#client{port = Port});
+client([{"port", null} | T], Acc) ->
+	client(T, Acc#client{port = undefined});
 client([{"identifier", Identifier} | T], Acc)
 		when is_list(Identifier) ->
 	client(T, Acc#client{identifier = list_to_binary(Identifier)});
+client([{"identifier", null} | T], Acc) ->
+	client(T, Acc#client{identifier = <<>>});
 client([{"protocol", "radius"} | T], Acc) ->
 	client(T, Acc#client{protocol = radius});
 client([{"protocol", "RADIUS"} | T], Acc) ->
@@ -649,8 +716,12 @@ client([{"protocol", "diameter"} | T], Acc) ->
 	client(T, Acc#client{protocol = diameter});
 client([{"protocol", "DIAMETER"} | T], Acc) ->
 	client(T, Acc#client{protocol = diameter});
+client([{"protocol", null} | T], Acc) ->
+	client(T, Acc);
 client([{"secret", Secret} | T], Acc) when is_list(Secret) ->
 	client(T, Acc#client{secret = list_to_binary(Secret)});
+client([{"secret", null} | T], Acc) ->
+	client(T, Acc#client{secret = undefined});
 client([{"passwordRequired", PwdReq} | T], Acc)
 		when is_boolean(PwdReq) ->
 	client(T, Acc#client{password_required = PwdReq});

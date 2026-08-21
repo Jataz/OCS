@@ -115,18 +115,22 @@ parse_query1(Resource,
 				entity_body = Body, data = Data} = ModData,
 		#{path := Path, query := Query}) ->
 	{_, ContentType} = lists:keyfind(content_type, 1, Data),
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
 	do_patch(ContentType, Resource, ModData, Body,
 			get_etag(RequestHeaders),
-			string:lexemes(Path, [$/]),
+			Segments,
 			uri_string:dissect_query(Query));
 parse_query1(Resource,
 		#mod{parsed_header = RequestHeaders,
 				entity_body = Body, data = Data} = ModData,
 		#{path := Path}) ->
 	{_, ContentType} = lists:keyfind(content_type, 1, Data),
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
 	do_patch(ContentType, Resource, ModData, Body,
 			get_etag(RequestHeaders),
-			string:lexemes(Path, [$/]),
+			Segments,
 			[]);
 parse_query1(_Resource,
 		#mod{parsed_header = RequestHeaders, data = Data} = ModData, _) ->
@@ -208,6 +212,18 @@ do_patch("application/merge-patch+json", Resource, ModData, Body, Etag,
 		_Query) ->
 	do_response(ModData,
 			Resource:merge_patch_offer(ProdId, Etag, Body));
+do_patch(ContentType, _Resource, ModData, Body, Etag,
+		["usageManagement", "v1", "usage", Id], _Query)
+		when ContentType == "application/json-patch+json";
+		ContentType == "application/merge-patch+json" ->
+	Usage = ocs_rest_res_usage,
+	do_response(ModData, Usage:patch_usage(Id, Etag, Body));
+do_patch(ContentType, _Resource, ModData, Body, Etag,
+		["usageManagement", "v1", "usageSpecification", Id], _Query)
+		when ContentType == "application/json-patch+json";
+		ContentType == "application/merge-patch+json" ->
+	Usage = ocs_rest_res_usage,
+	do_response(ModData, Usage:patch_usagespec(Id, Etag, Body));
 do_patch(_ContentType, _Resource,
 		#mod{parsed_header = RequestHeaders, data = Data} = ModData,
 		_Body, _Etag, _Path, _Query) ->

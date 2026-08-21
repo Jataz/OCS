@@ -1,0 +1,33 @@
+services:
+  ocs:
+    image: sigscale/ocs:${OCS_TAG:-latest}
+    container_name: ${CONTAINER_NAME:-ocs}
+    hostname: ${OCS_HOSTNAME:-host1.local}
+    extra_hosts:
+      - "${OCS_HOSTNAME:-host1.local}:127.0.0.1"
+    restart: unless-stopped
+    tty: true
+    stdin_open: true
+    environment:
+      NODENAME: ${NODENAME:-ocs}
+      ERLANG_COOKIE: ${ERLANG_COOKIE:-}
+      ERL_RPC: ${ERL_RPC:-}
+    volumes:
+      - db:/home/otp/db
+    ports:
+      - "${HTTP_PORT:-8080}:8080/tcp"
+      - "${RADIUS_AUTH_PORT:-1812}:1812/udp"
+      - "${RADIUS_ACCT_PORT:-1813}:1813/udp"
+      - "${DIAMETER_PORT:-3868}:3868/tcp"
+      - "${DIAMETER_AUTH_PORT:-3869}:3869/tcp"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-u", "${HEALTHCHECK_USER:-admin}:${HEALTHCHECK_PASS:-admin}", "http://localhost:8080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  db:
+    name: ${DB_VOLUME:-ocs_db}
+    external: ${DB_VOLUME_EXTERNAL:-false}

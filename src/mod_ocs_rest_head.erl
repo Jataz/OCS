@@ -166,10 +166,13 @@ parse_query(Resource, ModData, Uri) ->
 	parse_query1(Resource, ModData, uri_string:parse(Uri)).
 %% @hidden
 parse_query1(Resource, ModData, #{path := Path, query := Query}) ->
-	do_head(Resource, ModData, string:lexemes(Path, [$/]),
-			uri_string:dissect_query(Query));
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
+	do_head(Resource, ModData, Segments, uri_string:dissect_query(Query));
 parse_query1(Resource, ModData, #{path := Path}) ->
-	do_head(Resource, ModData, string:lexemes(Path, [$/]), []);
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
+	do_head(Resource, ModData, Segments, []);
 parse_query1(_, #mod{parsed_header = RequestHeaders,
 		data = Data} = ModData, _UriMap) ->
 	Problem = #{type => "https://datatracker.ietf.org/doc/html/"

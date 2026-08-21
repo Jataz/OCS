@@ -95,7 +95,9 @@ do(#mod{request_uri = Uri, data = Data} = ModData) ->
 			case proplists:get_value(response, Data) of
 				undefined ->
 					#{path := Path} = uri_string:parse(Uri),
-					case string:lexemes(Path, [$/]) of
+					Segments = lists:map(fun uri_string:percent_decode/1,
+							string:lexemes(Path, [$/])),
+					case Segments of
 						["health"] ->
 							check_content_type_header(ocs_rest_res_health, ModData);
 						["health", "application"] ->

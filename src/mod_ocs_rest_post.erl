@@ -112,14 +112,15 @@ parse_query(Resource, ModData, Uri) ->
 %% @hidden
 parse_query1(Resource, #mod{entity_body = Body} = ModData,
 		#{path := Path, query := Query}) ->
-	do_post(Resource, ModData, Body,
-			string:lexemes(Path, [$/]),
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
+	do_post(Resource, ModData, Body, Segments,
 			uri_string:dissect_query(Query));
 parse_query1(Resource, #mod{entity_body = Body} = ModData,
 		#{path := Path}) ->
-	do_post(Resource, ModData, Body,
-			string:lexemes(Path, [$/]),
-			[]);
+	Segments = lists:map(fun uri_string:percent_decode/1,
+			string:lexemes(Path, [$/])),
+	do_post(Resource, ModData, Body, Segments, []);
 parse_query1(_Resource,
 		#mod{parsed_header = RequestHeaders, data = Data} = ModData, _) ->
 	Problem = #{type => "https://datatracker.ietf.org/doc/html/"
@@ -232,6 +233,14 @@ do_post(Resource, #mod{parsed_header = Headers} = ModData, Body,
 	{_, Authorization} = lists:keyfind("authorization", 1, Headers),
 	do_response(ModData, Resource:post_hub(Body, Authorization));
 do_post(Resource, ModData, Body,
+		["usageManagement", "v1", "usage"], _Query) ->
+	Usage = ocs_rest_res_usage,
+	do_response(ModData, Usage:post_usage(Body));
+do_post(Resource, ModData, Body,
+		["usageManagement", "v1", "usageSpecification"], _Query) ->
+	Usage = ocs_rest_res_usage,
+	do_response(ModData, Usage:post_usagespec(Body));
+do_post(Resource, ModData, Body,
 		["nrf-rating", "v1", "ratingdata"], _Query) ->
 	do_response(ModData, Resource:initial_nrf(ModData, Body));
 do_post(Resource, ModData, Body,
@@ -297,6 +306,18 @@ do_response(#mod{parsed_header = RequestHeaders, data = Data} = ModData,
 	ResponseHeaders = [{content_length, Size}, {content_type, ContentType}],
 	send(ModData, 404, ResponseHeaders, ResponseBody),
 	{proceed, [{response, {already_sent, 404, Size}} | Data]};
+do_response(#mod{parsed_header = RequestHeaders, data = Data} = ModData,
+		{error, 409}) ->
+	Problem = #{type => "https://datatracker.ietf.org/doc/html/rfc7231#section-6.5.8",
+			title => "Conflict",
+			detail => "The request could not be completed due to a conflict"
+				" with the current state of the target resource.",
+			code => "", status => 409},
+	{ContentType, ResponseBody} = ocs_rest:format_problem(Problem, RequestHeaders),
+	Size = integer_to_list(iolist_size(ResponseBody)),
+	ResponseHeaders = [{content_length, Size}, {content_type, ContentType}],
+	send(ModData, 409, ResponseHeaders, ResponseBody),
+	{proceed, [{response, {already_sent, 409, Size}} | Data]};
 do_response(#mod{parsed_header = RequestHeaders, data = Data} = ModData,
 		{error, 412}) ->
 	Problem = #{type => "https://datatracker.ietf.org/doc/html/rfc7232#section-4.2",

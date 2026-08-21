@@ -244,7 +244,21 @@ process_request({_, ServerAddress, ServerPort} = ServiceName,
 					'Origin-Host' = OHost, 'Origin-Realm' = ORealm},
 			ok = ocs_log:auth_log(diameter, Server, Client1, Request, Answer),
 			{reply, Answer}
-	end.
+	end;
+process_request({_, ServerAddress, ServerPort} = ServiceName,
+		#diameter_caps{origin_host = {OHost, _DHost},
+		origin_realm = {ORealm, _DRealm}} = Capabilities,
+		Request, Client) when is_tuple(Request) ->
+	Server = {ServerAddress, ServerPort},
+	Client1 = {CAddress, CPort} = Client,
+	SId = try element(2, Request) of V -> V catch _:_ -> undefined end,
+	Answer = #diameter_packet{header = #diameter_header{version = 1},
+			avps = [],
+			msg = undefined,
+			errors = [?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY']},
+	error_logger:info_report(["S6a unknown/unimplemented request received",
+			{type, element(1, Request)}, {service, ServiceName}]),
+	{answer_message, ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY'}.
 
 %% @hidden
 authentication_information({_, ServerAddress, ServerPort} = ServiceName,
@@ -493,6 +507,38 @@ update_location({_, ServerAddress, ServerPort} = ServiceName,
 			ok = ocs_log:auth_log(diameter, Server, Client1, Request, Answer),
 			{reply, Answer}
 	end.
+
+%% @hidden
+cancel_location({_, ServerAddress, ServerPort} = _ServiceName,
+		_Capabilities, _Request, _Client) ->
+	error_logger:info_report(["S6a CLR requested (not in dictionary, HSS-initiated only)"]),
+	Server = {ServerAddress, ServerPort},
+	{answer_message, ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY'}.
+
+%% @hidden
+insert_subscriber_data({_, ServerAddress, ServerPort} = _ServiceName,
+		_Capabilities, _Request, _Client) ->
+	error_logger:info_report(["S6a ISD requested (not in dictionary, HSS-initiated only)"]),
+	Server = {ServerAddress, ServerPort},
+	{answer_message, ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY'}.
+
+%% @hidden
+delete_subscriber_data({_, ServerAddress, ServerPort} = _ServiceName,
+		_Capabilities, _Request, _Client) ->
+	error_logger:info_report(["S6a DSR requested (not in dictionary, HSS-initiated only)"]),
+	{answer_message, ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY'}.
+
+%% @hidden
+reset({_, ServerAddress, ServerPort} = _ServiceName,
+		_Capabilities, _Request, _Client) ->
+	error_logger:info_report(["S6a RSR requested (not in dictionary, HSS-initiated only)"]),
+	{answer_message, ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY'}.
+
+%% @hidden
+notify({_, ServerAddress, ServerPort} = _ServiceName,
+		_Capabilities, _Request, _Client) ->
+	error_logger:info_report(["S6a NOIR requested (not in dictionary, HSS-initiated only)"]),
+	{answer_message, ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY'}.
 
 %% @hidden
 purge_ue({_, ServerAddress, ServerPort} = ServiceName,

@@ -115,8 +115,56 @@
 		class_type :: string() | undefined | '_',
 		base_type :: string() | undefined | '_',
 		schema :: string() | undefined | '_',
-		ref_type :: string() | undefined | '_'}).
+		ref_type :: string() | undefined | '_',
+		description :: string() | undefined | '_'}).
 -type pla_ref() :: #pla_ref{}.
+
+-record(rated_product_usage,
+		{rating_date :: pos_integer() | undefined,
+		amount :: integer() | undefined,
+		description :: string() | undefined,
+		tax_amount :: integer() | undefined,
+		base_amount :: integer() | undefined,
+		is_billed :: boolean() | undefined,
+		product_ref :: pla_ref() | undefined,
+		bucket_ref :: pla_ref() | undefined}).
+-type rated_product_usage() :: #rated_product_usage{}.
+
+-record(usage,
+		{id :: string() | undefined | '_' | '$1' | '$2',
+		href :: string() | undefined | '_',
+		type :: string() | undefined | '_',
+		name :: string() | undefined | '_',
+		class_type :: string() | undefined | '_',
+		base_type :: string() | undefined | '_',
+		schema :: string() | undefined | '_',
+		status :: atom() | undefined | '_',
+		description :: string() | undefined | '_',
+		start_date :: pos_integer() | undefined | '_',
+		usage_date :: pos_integer() | undefined | '_',
+		usage_spec :: pla_ref() | undefined | '_',
+		usage_characteristic = [] :: [#char_value_use{}] | '_',
+		rated_product_usage = [] :: [rated_product_usage()] | '_',
+		related_party = [] :: [pla_ref()] | '_',
+		place :: list() | '_',
+		last_modified :: tuple() | undefined | '_'}).
+-type usage() :: #usage{}.
+
+-record(usage_spec,
+		{id :: string() | undefined | '_' | '$1' | '$2',
+		href :: string() | undefined | '_',
+		name :: string() | undefined | '_',
+		class_type :: string() | undefined | '_',
+		base_type :: string() | undefined | '_',
+		schema :: string() | undefined | '_',
+		description :: string() | undefined | '_',
+		version :: string() | undefined | '_',
+		status :: atom() | undefined | '_',
+		start_date :: pos_integer() | undefined | '_',
+		end_date :: pos_integer() | undefined | '_',
+		char_value_use = [] :: [#char_value_use{}] | '_',
+		last_modified :: tuple() | undefined | '_'}).
+-type usage_spec() :: #usage_spec{}.
 
 -record(bundled_po,
 		{name :: string() | undefined,

@@ -5,11 +5,82 @@
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width,
 				initial-scale=1.0, minimum-scale=1.0">
-		<meta name="theme-color" content="#f57f17">
+		<meta name="theme-color" content="#1e3a8a">
 		<meta name="mobile-web-app-capable" content="yes">
 		<meta name="application-name" content="Online Charging System (OCS)">
 		<link rel="icon" href="/images/favicon.ico">
 		<link rel="manifest" crossorigin="use-credentials" href="/manifest.json">
+		<link rel="preconnect" href="https://fonts.googleapis.com">
+		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+		<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+				rel="stylesheet">
+		<style>
+			:root {
+				color-scheme: light dark;
+			}
+			html, body {
+				margin: 0;
+				padding: 0;
+				font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont,
+					system-ui, sans-serif;
+				-webkit-font-smoothing: antialiased;
+				-moz-osx-font-smoothing: grayscale;
+			}
+			body {
+				background: #f3f6fc;
+				min-height: 100vh;
+			}
+			@media (prefers-color-scheme: dark) {
+				body {
+					background: #0b1220;
+				}
+			}
+			sig-app {
+				display: block;
+				min-height: 100vh;
+			}
+			/* Scrollbar polish – Chrome/Safari/Edge */
+			::-webkit-scrollbar {
+				width: 10px;
+				height: 10px;
+			}
+			::-webkit-scrollbar-track {
+				background: transparent;
+			}
+			::-webkit-scrollbar-thumb {
+				background: rgba(30, 58, 138, 0.18);
+				border-radius: 10px;
+				border: 2px solid transparent;
+				background-clip: padding-box;
+			}
+			::-webkit-scrollbar-thumb:hover {
+				background: rgba(30, 58, 138, 0.32);
+				background-clip: padding-box;
+				border: 2px solid transparent;
+			}
+			@media (prefers-color-scheme: dark) {
+				::-webkit-scrollbar-thumb {
+					background: rgba(96, 165, 250, 0.22);
+					background-clip: padding-box;
+					border: 2px solid transparent;
+				}
+				::-webkit-scrollbar-thumb:hover {
+					background: rgba(96, 165, 250, 0.38);
+					background-clip: padding-box;
+					border: 2px solid transparent;
+				}
+			}
+			/* Firefox scrollbar */
+			* {
+				scrollbar-width: thin;
+				scrollbar-color: rgba(30, 58, 138, 0.22) transparent;
+			}
+			@media (prefers-color-scheme: dark) {
+				* {
+					scrollbar-color: rgba(96, 165, 250, 0.28) transparent;
+				}
+			}
+		</style>
 		<script>
 			window.SigScaleGlobals = { rootPath: '/' };
 			if ('serviceWorker' in navigator) {
