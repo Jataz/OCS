@@ -1,0 +1,45 @@
+# ---------------------------------------------------------------------------
+# Frontend .dockerignore — keep the build context tiny so COPY is fast and
+# we never ship accidental secrets / host artifacts into the image.
+# ---------------------------------------------------------------------------
+
+# Local build output (we rebuild inside the container for reproducibility)
+dist
+build
+.vite
+.cache
+
+# Dependencies installed on host (we `npm ci` inside the build stage)
+node_modules
+.pnp
+.pnp.js
+.yarn/install-state.gz
+
+# Host logs / runtime junk
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor / OS / tooling
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+.trae
+.ide
+.tmp
+.temp
+coverage
+reports
+
+# Environment / secrets — never baked into the image.
+# Configure via compose `environment:` or injected .env at runtime if you add
+# a bootstrap script; by default VITE_* values are baked in build-time.
+.env
+.env.*
+!.env.example
+
+# Docs
+README.md

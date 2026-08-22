@@ -26,8 +26,52 @@ services:
       timeout: 10s
       retries: 5
       start_period: 15s
+    networks:
+      - ocs-net
+
+  # ---------------------------------------------------------------------------
+  # sigscale-ocs-frontend — New React/TypeScript Portal
+  # Serves the SPA on ${FRONTEND_PORT:-3000} and proxies the 9 TMF/OCS/health/
+  # log URL prefixes back to the `ocs` service on the shared compose network.
+  #   * Uses a multi-stage build: node:20-alpine -> nginx:1.27-alpine
+  #   * VITE_* build args are only used if you re-build the image; by default
+  #     VITE_API_BASE_URL is empty (API routes are relative, proxied by nginx).
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_APP_TITLE:    ${VITE_APP_TITLE:-SigScale OCS}
+    image: ${FRONTEND_IMAGE:-sigscale/ocs-frontend:latest}
+    container_name: ${FRONTEND_CONTAINER_NAME:-ocs-frontend}
+    hostname: ${FRONTEND_HOSTNAME:-frontend.local}
+    restart: unless-stopped
+    depends_on:
+      ocs:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80/tcp"
+    environment:
+      # Optional override for the upstream backend URL (used by nginx via envsubst
+      # if you extend the image; in this setup nginx.conf uses service DNS `ocs`).
+      BACKEND_URL: ${BACKEND_URL:-http://ocs:8080}
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    networks:
+      - ocs-net
 
 volumes:
   db:
     name: ${DB_VOLUME:-ocs_db}
     external: ${DB_VOLUME_EXTERNAL:-false}
+
+networks:
+  ocs-net:
+    name: ${NETWORK_NAME:-ocs-net}
+    driver: bridge
